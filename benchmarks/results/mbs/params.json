@@ -1,0 +1,9 @@
+{
+ "baseline_floor": 1.0,
+ "baseline_mult": 2.0,
+ "poly_order": 1,
+ "whiten_window": 2.0,
+ "tune_median_gain": 1.0785562704623097,
+ "n_tune_injections": 342,
+ "frozen": "2026-09-25T15:37:32.312215+00:00"
+}

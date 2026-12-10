@@ -123,49 +123,74 @@ def umi_detrend(
         )
     else:
         # Fallback: unfold + torch.sort + PyTorch bisquare iterations.
+        #
+        # Memory note: this path holds several [B, N_pos, W] tensors
+        # simultaneously (flux_windows, working, sorted_vals, residuals,
+        # IRLS intermediates).  On AMD HIP + Windows with >=1000 stars,
+        # allowing the allocator pool to grow unchecked triggers silent
+        # tensor corruption near the VRAM limit (no exception, just bad
+        # values).  We therefore `del` every intermediate as soon as
+        # it's no longer needed, and call torch.cuda.empty_cache() at
+        # the end so the caller sees a clean slate.
         flux_compute = flux.to(dtype)
         flux_windows = flux_compute.unfold(dimension=1, size=W, step=1).contiguous()
+        del flux_compute
         valid_windows = valid_mask.unfold(dimension=1, size=W, step=1).contiguous()
         seg_windows = segment_id.unfold(dimension=1, size=W, step=1).contiguous()
 
         center_seg = seg_windows[:, :, W // 2 : W // 2 + 1]
         window_valid = valid_windows & (seg_windows == center_seg)
+        del valid_windows, seg_windows, center_seg
         valid_f = window_valid.to(dtype)
         n_valid = valid_f.sum(dim=-1).clamp(min=1)
 
         working = flux_windows.clone()
         working[~window_valid] = float("inf")
         n_valid_long = n_valid.long()
+        del n_valid
 
         sorted_vals = torch.sort(working, dim=-1).values
+        del working
 
         mid_lo = ((n_valid_long - 1) // 2).clamp(min=0)
         mid_hi = (n_valid_long // 2).clamp(min=0)
+        del n_valid_long
         val_lo = sorted_vals.gather(-1, mid_lo.unsqueeze(-1)).squeeze(-1)
         val_hi = sorted_vals.gather(-1, mid_hi.unsqueeze(-1)).squeeze(-1)
+        del sorted_vals, mid_lo, mid_hi
         location = (val_lo + val_hi) / 2.0
+        del val_lo, val_hi
 
         # Upper-RMS scale: RMS of points above median only.
         # Transit dips (below median) never contaminate the scale estimate.
         residuals = flux_windows - location.unsqueeze(-1)
         above_mask = (residuals > 0) & window_valid
         above_f = above_mask.to(dtype)
+        del above_mask
         n_above = above_f.sum(dim=-1).clamp(min=1)
         upper_sq = ((residuals ** 2) * above_f).sum(dim=-1)
+        del residuals, above_f
         upper_rms = (upper_sq / n_above).sqrt()
+        del upper_sq, n_above
         scale = upper_rms * 0.6745  # convert to MAD-equivalent
+        del upper_rms
 
         safe_scale = (cval * scale.clamp(min=1e-10)).unsqueeze(-1)
-
-        del sorted_vals, working
+        del scale
 
         for _ in range(n_iter):
             u = (flux_windows - location.unsqueeze(-1)) / safe_scale
             u_eff = torch.where(u < 0, u * asymmetry, u)
+            del u
             u_abs = u_eff.abs()
+            del u_eff
             weights = ((1.0 - u_abs ** 2) ** 2) * (u_abs < 1.0).to(dtype) * valid_f
+            del u_abs
             w_sum = weights.sum(dim=-1).clamp(min=1e-10)
             location = (flux_windows * weights).sum(dim=-1) / w_sum
+            del weights, w_sum
+
+        del flux_windows, valid_f, safe_scale
 
     # ------------------------------------------------------------------
     # Step 2: Map location back to full-length trend array
@@ -194,5 +219,12 @@ def umi_detrend(
         flux / trend_out,
         torch.tensor(float("nan"), dtype=flux.dtype, device=device),
     )
+
+    # Release the allocator pool back to the driver.  On AMD HIP + Windows,
+    # not doing so leads to silent allocation corruption in downstream hier
+    # calls when the fallback path was used on >= ~1000 light curves.
+    if not _use_kernel and flux.is_cuda:
+        del trend, location, window_valid
+        torch.cuda.empty_cache()
 
     return detrended, trend_out

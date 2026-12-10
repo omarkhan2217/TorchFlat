@@ -1,0 +1,15 @@
+........................................................................ [ 28%]
+........................................................................ [ 57%]
+........................................................................ [ 86%]
+....................s..............                                      [100%]
+============================== warnings summary ===============================
+tests/test_tls_grid.py::test_period_grid_short_span_falls_back_like_tls
+  C:\Users\USER\Desktop\Website\trips-section\Celix\.venv\Lib\site-packages\transitleastsquares\grid.py:149: UserWarning: period_grid defaults to R_star=1 and M_star=1 as given density yielded grid with too few values
+    warnings.warn(
+
+tests/test_umi.py::TestBiweightSynthetic::test_outlier_rejection
+  D:\TorchFlat\tests\test_umi.py:65: DeprecationWarning: __array_wrap__ must accept context and return_scalar arguments (positionally) in the future. (Deprecated NumPy 2.0)
+    flux[0, outlier_idx] += 0.01 * rng.choice([-1, 1], n_outliers)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+250 passed, 1 skipped, 1 deselected, 2 warnings in 527.74s (0:08:47)
